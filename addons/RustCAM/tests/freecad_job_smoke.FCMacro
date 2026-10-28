@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+from pathlib import Path
+import json
+import traceback
+import FreeCAD as App
+import FreeCADGui as Gui
+import Part
+from PySide import QtCore
+
+root = Path("D:/.code/FreeCAD/addons/RustCAM")
+report = root / "tests/freecad-job-result.json"
+try:
+    Gui.activateWorkbench("RustCAMWorkbench")
+    import rustcam_job as rc
+    doc = App.newDocument("RustCAM_Job_Workflow")
+    model = doc.addObject("Part::Feature", "Model")
+    model.Label = "Curved pocket model"
+    model.Shape = Part.makeBox(60, 50, 20).cut(Part.makeSphere(18, App.Vector(30, 25, 20)))
+    model.ViewObject.Deviation = 0.05
+    model.ViewObject.AngularDeflection = 10
+    doc.recompute()
+    job = rc.create_job([model])
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(job)
+    rc.edit_job()
+    assert Gui.Control.activeDialog()
+    job.ViewObject.Proxy.taskPanel.accept()
+    assert not Gui.Control.activeDialog()
+    extra_tool = rc.add_default_tool(job, diameter=4)
+    assert extra_tool.ToolNumber == 2
+    assert str(extra_tool.Tool.ShapeType) == "Endmill"
+    from Path.Tool.library.ui.dock import ToolBitLibraryDock
+    library = ToolBitLibraryDock(job, askToolNumber=True)
+    assert library.form is not None
+    pocket = rc.create_operation(job, "pocket")
+    panel = rc.open_operation(pocket)
+    panel.quantity_controls["FinalDepth"].updateWidget(3)
+    panel.quantity_controls["StepDown"].updateWidget(3)
+    panel.cam_forms["Operation"].stepOver.setValue(40)
+    panel.calculate()
+    state = {"stage": 0, "ticks": 0}
+    timer = QtCore.QTimer(Gui.getMainWindow())
+
+    def poll():
+        try:
+            state["ticks"] += 1
+            if state["ticks"] > 600:
+                raise RuntimeError("Job workflow timeout: " + panel.backend.status.text())
+            if pocket.CalculationState != "Ready":
+                if pocket.CalculationState in ("Calculation failed", "Needs calculation"):
+                    raise RuntimeError(panel.backend.status.text() + " " + repr(rc.tool_values(pocket.ToolController)))
+                return
+            if state["stage"] == 0:
+                assert any(command.Name in ("G2", "G3") for command in pocket.Path.Commands), "Circular pocket has no actual arcs"
+                state["stage"] = 1
+                state["first"] = pocket.Path.toGCode()
+                panel.calculate()
+                return
+            if state["stage"] == 1:
+                assert state["first"] == pocket.Path.toGCode()
+                state["stage"] = 2
+                rc.export_job(job, root / "examples/job-offset-center.nc")
+                panel.start_at.setCurrentIndex(panel.start_at.findData("Edge"))
+                panel.calculate()
+                return
+            if state["stage"] == 2:
+                assert state["first"] != pocket.Path.toGCode(), "Center and Edge did not change order"
+                rc.export_job(job, root / "examples/job-offset-edge.nc")
+                state["stage"] = 3
+                panel.cam_forms["Operation"].clearingPattern.setCurrentIndex(panel.cam_forms["Operation"].clearingPattern.findData("ZigZag"))
+                panel.cam_forms["Operation"].angle.setValue(45)
+                panel.calculate()
+                return
+            if state["stage"] == 3:
+                assert state["first"] != pocket.Path.toGCode(), "Offset and ZigZag produced the same path"
+                state["stage"] = 4
+                panel.cam_forms["Operation"].clearingPattern.setCurrentIndex(panel.cam_forms["Operation"].clearingPattern.findData("Offset"))
+                panel.start_at.setCurrentIndex(panel.start_at.findData("Center"))
+                panel.calculate()
+                return
+            timer.stop()
+            assert state["first"] == pocket.Path.toGCode()
+            assert len(job.Operations.Group) == 1
+            assert pocket in job.Operations.Group
+            panel.finish()
+            job.PostProcessorArgs = ""
+            rc.export_job(job, root / "examples/job-linuxcnc.nc")
+            pocket.StepDown = 2
+            try:
+                rc.export_job(job, root / "examples/stale-must-not-export.nc")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Stale input was exported")
+            pocket.StepDown = 3
+            doc.recompute()
+            assert pocket.InputFingerprint == rc.fingerprint(job, pocket)
+            saved = root / "examples/RustCAM-Job.FCStd"
+            doc.saveAs(str(saved))
+            name = doc.Name
+            App.closeDocument(name)
+            reopened = App.openDocument(str(saved))
+            restored_job = next(o for o in reopened.Objects if getattr(o, "RustCAMJob", False))
+            restored = restored_job.Operations.Group[0]
+            assert isinstance(restored_job.ViewObject.Proxy, rc.RustJobView)
+            assert restored.InputFingerprint == rc.fingerprint(restored_job, restored), "Save/restore changed fingerprint"
+            rc.export_job(restored_job, root / "examples/job-restored.nc")
+            assert isinstance(restored.ViewObject.Proxy, rc.OperationView)
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(restored_job)
+            rc.edit_job()
+            assert restored_job.ViewObject.Proxy.taskPanel.rustcam_post_combo.count() == 2
+            restored_job.ViewObject.Proxy.taskPanel.accept()
+            cancelled = rc.create_operation(restored_job, "facing")
+            cancelled_name = cancelled.Name
+            cancel_panel = rc.open_operation(cancelled)
+            controller = cancelled.ToolController
+            previous_rpm = controller.SpindleSpeed
+            controller.SpindleSpeed = 7000
+            cancel_panel.reject()
+            assert controller.SpindleSpeed == previous_rpm, "Cancel retained uncommitted tool edits"
+            assert reopened.getObject(cancelled_name) is None, "Cancelled operation remained in Job"
+            reopened.save()
+            report.write_text(json.dumps(dict(ok=True, native_job_editor=True, native_tool_library=True,
+                native_operation_forms=True, patterns=["Offset", "ZigZag"],
+                offset_backend="CAM Path.Area", start_at=["Center", "Edge"],
+                arc_commands=sum(command.Name in ("G2", "G3") for command in restored.Path.Commands),
+                tools=len(restored_job.Tools.Group), operations=len(restored_job.Operations.Group),
+                commands=len(restored.Path.Commands), recalculation_deterministic=True,
+                stale_export_blocked=True, save_restore=True, cancel_restores_tool=True), indent=2), encoding="utf-8")
+            Gui.activeDocument().activeView().viewAxonometric()
+            Gui.activeDocument().activeView().fitAll()
+            rc.open_operation(restored)
+            Gui.getMainWindow().showNormal()
+            QtCore.QTimer.singleShot(600, lambda: Gui.getMainWindow().grab().save(str(root / "examples/RustCAM-CAM-UI.png")))
+        except Exception:
+            timer.stop()
+            report.write_text(json.dumps(dict(ok=False, traceback=traceback.format_exc())), encoding="utf-8")
+
+    timer.timeout.connect(poll)
+    timer.start(150)
+except Exception:
+    report.write_text(json.dumps(dict(ok=False, traceback=traceback.format_exc())), encoding="utf-8")

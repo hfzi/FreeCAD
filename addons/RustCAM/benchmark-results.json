@@ -1,0 +1,33 @@
+{
+  "scope": "Rectangular facing; 1,000,100 strokes; stdout to null; 3 runs per setting. Includes process startup. Not a comparison with stock FreeCAD CAM.",
+  "results": [
+    {
+      "requested_threads": 1,
+      "memory_budget_mib": 256,
+      "median_seconds": 0.3067,
+      "peak_working_set_mib": 16.48,
+      "last_run": "workers=1 strokes=1000100 batch=262144 elapsed_ms=305"
+    },
+    {
+      "requested_threads": 4,
+      "memory_budget_mib": 256,
+      "median_seconds": 0.095,
+      "peak_working_set_mib": 16.62,
+      "last_run": "workers=4 strokes=1000100 batch=262144 elapsed_ms=91"
+    },
+    {
+      "requested_threads": 0,
+      "memory_budget_mib": 256,
+      "median_seconds": 0.0262,
+      "peak_working_set_mib": 17.82,
+      "last_run": "workers=32 strokes=1000100 batch=262144 elapsed_ms=22"
+    },
+    {
+      "requested_threads": 0,
+      "memory_budget_mib": 16,
+      "median_seconds": 0.0299,
+      "peak_working_set_mib": 4.7,
+      "last_run": "workers=32 strokes=1000100 batch=16384 elapsed_ms=26"
+    }
+  ]
+}

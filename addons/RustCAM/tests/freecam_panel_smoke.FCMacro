@@ -1,0 +1,28 @@
+import sys, json, traceback, importlib
+from pathlib import Path
+import FreeCAD as App, FreeCADGui as Gui, Part
+from PySide import QtCore
+root = Path(r"D:\.code\FreeCAD\addons\RustCAM")
+report = root / "tests/freecam-panel-result.json"
+try:
+    sys.path.insert(0, str(root))
+    if "RustCAMWorkbench" not in Gui.listWorkbenches():
+        exec(compile((root / "InitGui.py").read_text(encoding="utf-8"), str(root / "InitGui.py"), "exec"))
+    Gui.activateWorkbench("RustCAMWorkbench")
+    import rustcam_job as rc
+    doc = App.newDocument("FreeCAM_Pocket_Check")
+    model = doc.addObject("Part::Feature", "PocketModel")
+    model.Shape = Part.makeBox(60, 50, 20).cut(Part.makeCylinder(15, 15, App.Vector(30, 25, 5)))
+    doc.recompute()
+    job = rc.create_job([model])
+    pocket = rc.create_operation(job, "pocket")
+    panel = rc.open_operation(pocket)
+    assert Gui.Control.activeDialog()
+    operation = panel.cam_forms["Operation"]
+    operation.layout().activate()
+    Gui.activeDocument().activeView().viewAxonometric()
+    Gui.activeDocument().activeView().fitAll()
+    report.write_text(json.dumps(dict(ok=True, module=rc.__file__, pocket=pocket.Name, panel_open=True,
+        workbench_label=Gui.getWorkbench("RustCAMWorkbench").MenuText)), encoding="utf-8")
+except Exception:
+    report.write_text(json.dumps(dict(ok=False, traceback=traceback.format_exc())), encoding="utf-8")

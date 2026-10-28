@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>FreeCAM</name>
+  <description>CAM Job and Toolbit workflow with Rust clearing patterns and G-code export</description>
+  <version>0.3.0</version>
+  <date>2026-10-28</date>
+  <license file="LICENSE">LGPL-2.1-or-later</license>
+  <content>
+    <workbench>
+      <name>FreeCAM</name>
+      <subdirectory>./</subdirectory>
+    </workbench>
+  </content>
+</package>

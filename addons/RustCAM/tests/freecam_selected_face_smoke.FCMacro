@@ -1,0 +1,49 @@
+import sys, json, traceback
+from pathlib import Path
+import FreeCAD as App, FreeCADGui as Gui, Part
+from PySide import QtCore
+root = Path(r"D:\.code\FreeCAD\addons\RustCAM")
+report = root / "tests/freecam-selected-face-result.json"
+try:
+    sys.path.insert(0, str(root))
+    Gui.activateWorkbench("RustCAMWorkbench")
+    import rustcam_job as rc
+    doc = App.newDocument("FreeCAM_Selected_Face_Check")
+    original = doc.addObject("Part::Feature", "TwoPockets")
+    original.Shape = Part.makeBox(60, 50, 20).cut(Part.makeCylinder(10, 10, App.Vector(15,25,10))).cut(Part.makeCylinder(10,10,App.Vector(45,25,10)))
+    doc.recompute()
+    job = rc.create_job([original])
+    name = next("Face" + str(i+1) for i,f in enumerate(original.Shape.Faces) if f.BoundBox.ZLength < 1e-6 and abs(f.BoundBox.ZMin-10)<1e-6 and f.CenterOfMass.x<30)
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(original, name)
+    rc.new_operation("pocket")
+    panel = rc.ACTIVE_PANEL
+    pocket = panel.obj
+    assert list(pocket.BaseFaces) == [name], list(pocket.BaseFaces)
+    assert name in panel.cam_forms["Base Geometry"].baseList.item(0).text()
+    panel.quantity_controls["StepDown"].updateWidget(5)
+    panel.calculate()
+    timer = QtCore.QTimer(Gui.getMainWindow())
+    state = {"ticks": 0}
+    def poll():
+        try:
+            state["ticks"] += 1
+            if pocket.CalculationState == "Ready":
+                timer.stop()
+                assert pocket.Path.Size > 0
+                for command in pocket.Path.Commands:
+                    if command.Name in ("G1", "G2", "G3") and "X" in command.Parameters:
+                        assert command.Parameters["X"] < 30, command.Parameters
+                report.write_text(json.dumps(dict(ok=True, selected_face=name, faces=list(pocket.BaseFaces), commands=pocket.Path.Size, second_pocket_excluded=True, module=rc.__file__)), encoding="utf-8")
+                panel.accept()
+                Gui.activeDocument().activeView().viewAxonometric()
+                Gui.activeDocument().activeView().fitAll()
+            elif pocket.CalculationState in ("Calculation failed", "Needs calculation") or state["ticks"] > 120:
+                raise RuntimeError(panel.backend.status.text())
+        except Exception:
+            timer.stop()
+            report.write_text(json.dumps(dict(ok=False, traceback=traceback.format_exc())), encoding="utf-8")
+    timer.timeout.connect(poll)
+    timer.start(250)
+except Exception:
+    report.write_text(json.dumps(dict(ok=False, traceback=traceback.format_exc())), encoding="utf-8")

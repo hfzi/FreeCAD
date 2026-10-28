@@ -1,0 +1,19 @@
+{
+  "ok": true,
+  "commands": 254,
+  "operations": 1,
+  "deterministic": true,
+  "exports": [
+    {
+      "profile": "LinuxCNC",
+      "motions": 249,
+      "file": "D:\\.code\\FreeCAD\\addons\\RustCAM\\examples\\pocket-3d-LinuxCNC.nc"
+    },
+    {
+      "profile": "GRBL",
+      "motions": 249,
+      "file": "D:\\.code\\FreeCAD\\addons\\RustCAM\\examples\\pocket-3d-GRBL.nc"
+    }
+  ],
+  "status": "Kaydedildi: D:\\.code\\FreeCAD\\addons\\RustCAM\\examples\\pocket-3d-path.txt\nOCL: triangles=4266 samples=2484 threads=32 seconds=0.034\r\nworkers=1 strokes=138 batch=156 elapsed_ms=5\n\nTakım yolu belgeye eklendi."
+}

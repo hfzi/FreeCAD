@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""Run in a fresh FreeCAD GUI process; leave the verified workbench ready to use."""
+from pathlib import Path
+import json
+import traceback
+import FreeCAD as App
+import FreeCADGui as Gui
+
+root = Path("D:/.code/FreeCAD/addons/RustCAM")
+report = root / "tests/freecad-smoke-result.json"
+try:
+    assert "RustCAMWorkbench" in Gui.listWorkbenches(), "RustCAM missing from workbench list"
+    Gui.activateWorkbench("RustCAMWorkbench")
+    import rustcam_gui
+    import Part
+    from PySide import QtCore, QtWidgets
+
+    doc = App.newDocument("RustCAM_Demo")
+    stock = doc.addObject("Part::Box", "Stock")
+    stock.Label = "Örnek parça — 100 × 80 × 10 mm"
+    stock.Length = 100
+    stock.Width = 80
+    stock.Height = 10
+    doc.recompute()
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(stock)
+    dialog = rustcam_gui.FacingDialog()
+    rustcam_gui._dialogs.append(dialog)
+    destination = root / "examples/facing-demo.txt"
+    original = QtWidgets.QFileDialog.getSaveFileName
+    QtWidgets.QFileDialog.getSaveFileName = lambda *args, **kwargs: (str(destination), "")
+    try:
+        dialog.start()
+    finally:
+        QtWidgets.QFileDialog.getSaveFileName = original
+
+    timer = QtCore.QTimer(Gui.getMainWindow())
+    attempts = [0]
+
+    def check():
+        try:
+            attempts[0] += 1
+            if not dialog.run_button.isEnabled() or dialog.status.text() == "Rust motoru çalışıyor…":
+                if attempts[0] > 300:
+                    raise RuntimeError("Rust process timeout")
+                return
+            timer.stop()
+            paths = [obj for obj in doc.Objects if obj.Name.startswith("RustCAMFacing")]
+            assert len(paths) == 1, dialog.status.text()
+            assert len(paths[0].Path.Commands) > 0
+            Gui.activeDocument().activeView().viewAxonometric()
+            Gui.activeDocument().activeView().fitAll()
+            doc.saveAs(str(root / "examples/RustCAM-demo.FCStd"))
+            result = {
+                "ok": True,
+                "workbench": Gui.activeWorkbench().name(),
+                "module": rustcam_gui.__file__,
+                "commands": len(paths[0].Path.Commands),
+                "status": dialog.status.text(),
+                "document": doc.FileName,
+            }
+            report.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            Gui.getMainWindow().showNormal()
+            dialog.show()
+            dialog.raise_()
+        except Exception:
+            timer.stop()
+            report.write_text(json.dumps({"ok": False, "traceback": traceback.format_exc()}), encoding="utf-8")
+
+    timer.timeout.connect(check)
+    timer.start(100)
+except Exception:
+    report.write_text(json.dumps({"ok": False, "traceback": traceback.format_exc()}), encoding="utf-8")

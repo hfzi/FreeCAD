@@ -1,0 +1,8 @@
+engine/target/
+__pycache__/
+*.pyc
+dist/
+*.FCStd1
+*.FCStd.*
+*.FCBak
+

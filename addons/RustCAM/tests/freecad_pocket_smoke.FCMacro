@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+from pathlib import Path
+import json
+import traceback
+import FreeCAD as App
+import FreeCADGui as Gui
+import Part
+from PySide import QtCore, QtWidgets
+
+root = Path("D:/.code/FreeCAD/addons/RustCAM")
+report = root / "tests/freecad-pocket-result.json"
+try:
+    Gui.activateWorkbench("RustCAMWorkbench")
+    import rustcam_gui
+    from gcode_export import export
+
+    doc = App.newDocument("RustCAM_3D_Pocket")
+    model = doc.addObject("Part::Feature", "CurvedPocket")
+    model.Label = "Kavisli tabanlı cep — nihai model"
+    model.Shape = Part.makeBox(60, 50, 20).cut(Part.makeSphere(18, App.Vector(30, 25, 20)))
+    doc.recompute()
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(model)
+    dialog = rustcam_gui.FacingDialog()
+    rustcam_gui._dialogs.append(dialog)
+    dialog.mode.setCurrentIndex(1)
+    dialog.memory.setValue(64)
+    dialog.sampling.setValue(0.5)
+    dialog.fields["bottom"].setValue(3)
+    dialog.fields["stepdown"].setValue(3)
+    dialog.fields["stepover"].setValue(2)
+    destination = root / "examples/pocket-3d-path.txt"
+
+    def run():
+        original = QtWidgets.QFileDialog.getSaveFileName
+        QtWidgets.QFileDialog.getSaveFileName = lambda *args, **kwargs: (str(destination), "")
+        try:
+            dialog.start()
+        finally:
+            QtWidgets.QFileDialog.getSaveFileName = original
+
+    state = {"stage": 0, "ticks": 0}
+    timer = QtCore.QTimer(Gui.getMainWindow())
+
+    def check():
+        try:
+            state["ticks"] += 1
+            if state["ticks"] > 600:
+                raise RuntimeError("3D pocket GUI test timed out: " + dialog.status.text())
+            if not dialog.run_button.isEnabled() or dialog.process.state() != QtCore.QProcess.NotRunning:
+                return
+            status = dialog.status.text()
+            if status.startswith("Rust motoru") or status.startswith("Rust:"):
+                return
+            assert status.startswith("Kaydedildi:"), status
+            paths = [obj for obj in doc.Objects if getattr(obj, "RustCAMOperation", "") == "pocket"]
+            assert len(paths) == 1, "Recalculation duplicated the operation"
+            assert len(paths[0].Path.Commands) > 20
+            if state["stage"] == 0:
+                state["first"] = destination.read_bytes()
+                state["stage"] = 1
+                run()
+                return
+            timer.stop()
+            assert state["first"] == destination.read_bytes(), "Recalculation changed deterministic output"
+            exports = []
+            for profile in ("LinuxCNC", "GRBL"):
+                target = root / f"examples/pocket-3d-{profile}.nc"
+                count = export(destination, target, profile=profile, rpm=8000, tool=1, clearance=25)
+                exports.append({"profile": profile, "motions": count, "file": str(target)})
+            Gui.activeDocument().activeView().viewAxonometric()
+            Gui.activeDocument().activeView().fitAll()
+            doc.saveAs(str(root / "examples/RustCAM-3D-Pocket.FCStd"))
+            report.write_text(json.dumps(dict(ok=True, commands=len(paths[0].Path.Commands),
+                                              operations=len(paths), deterministic=True,
+                                              exports=exports, status=status), indent=2, ensure_ascii=False), encoding="utf-8")
+            Gui.getMainWindow().showNormal()
+            dialog.show()
+            dialog.raise_()
+        except Exception:
+            timer.stop()
+            report.write_text(json.dumps(dict(ok=False, traceback=traceback.format_exc()), ensure_ascii=False), encoding="utf-8")
+
+    run()
+    timer.timeout.connect(check)
+    timer.start(150)
+except Exception:
+    report.write_text(json.dumps(dict(ok=False, traceback=traceback.format_exc()), ensure_ascii=False), encoding="utf-8")
