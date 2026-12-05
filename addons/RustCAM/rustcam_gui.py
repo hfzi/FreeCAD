@@ -140,9 +140,10 @@ class FacingDialog(QtWidgets.QDialog):
         layout.addWidget(self.close_button)
 
     def start(self):
+        if self.mode.currentIndex()==1 or getattr(self,'source',None)is not None or getattr(self,'region_shape',None)is not None:
+            raise RuntimeError('Legacy native CAM sampling is disabled. Use the FreeCAM operation commands.')
         executable = Path(os.environ.get("RUSTCAM_ENGINE", str(
-            ROOT / "engine" / "target" / "release" /
-            ("rustcam-engine.exe" if os.name == "nt" else "rustcam-engine")
+            __import__('freecam_runtime').engine_path('rustcam-engine')
         )))
         if not executable.is_file():
             self.status.setText("Rust motoru bulunamadı. Önce engine klasöründe cargo build --release çalıştırın.")
@@ -196,7 +197,7 @@ class FacingDialog(QtWidgets.QDialog):
         if self.phase != "engine":
             self.process.closeWriteChannel()
             return
-        data = "".join(f"{key}={value}\n" for key, value in self.request.items())
+        data = "".join(f"{key}={value}\n" for key, value in self.request.items() if key != "operation")
         self.process.write(data.encode("utf-8"))
         self.process.closeWriteChannel()
 
@@ -217,7 +218,7 @@ class FacingDialog(QtWidgets.QDialog):
             self.source.Shape.exportBrep(str(brep))
             contours = directory / "contours.bin"
             self.geometry_status = directory / "status.json"
-            job = dict(config=self.request.copy(), tolerance=self.tolerance.value(),
+            job = dict(operation=self.request.get("operation", "pocket"), config=self.request.copy(), tolerance=self.tolerance.value(),
                        radial_stock=getattr(self, "radial_stock", 0.0), brep=str(brep),
                        contours=str(contours), status=str(self.geometry_status))
             if region is not None:
@@ -330,7 +331,7 @@ class FacingDialog(QtWidgets.QDialog):
         toolpath = CAMPath.Path(text)
         self.doc.openTransaction("FreeCAM facing preview")
         try:
-            kind = getattr(self, "kind", "facing")
+            kind = self.request.get("operation", getattr(self, "kind", "facing"))
             obj = self.operation
             if obj is None:
                 matches = [item for item in self.doc.Objects
@@ -415,11 +416,8 @@ class FacingCommand:
         return True
 
     def Activated(self):
-        if App.ActiveDocument is None:
-            App.newDocument("FreeCAM")
-        dialog = FacingDialog()
-        _dialogs.append(dialog)
-        dialog.show()
+        from freecam_native import create
+        return create('facing')
 
 
 def register():

@@ -70,7 +70,7 @@ def run(job):
         region = volumes[0]
         for volume in volumes[1:]:
             region = region.fuse(volume)
-        removal = (stock if job.get("facing") else removal).common(region)
+        removal = (stock if job.get("facing") or job.get("operation") == "profile" else removal).common(region)
 
     output_file = FilePath(job["contours"])
     count = arcs = 0
@@ -91,13 +91,23 @@ def run(job):
                                  FromCenter=c.get("start_at", "Edge") == "Center")
                 area.setPlane(face)
                 area.add(face)
-                paths = area.getShape()
+                if job.get("operation") == "profile":
+                    # OCCT supplies exact offset curves; Rust validates and emits
+                    # depth/feed/retract motions through the same contour protocol.
+                    distance=c["diameter"]/2 + radial + tolerance
+                    paths = face.makeOffset2D(-distance, join=0, fill=False)
+                    if paths.isNull()or paths.BoundBox.XLength<face.BoundBox.XLength:
+                        paths=face.makeOffset2D(distance,join=0,fill=False)
+                    if paths.isNull()or paths.BoundBox.XLength<face.BoundBox.XLength:
+                        raise ValueError("External profile offset could not be constructed")
+                else:
+                    paths = area.getShape()
                 if not paths.Wires:
                     continue
                 # This first implementation supports upward-accessible pockets.
                 # Reject undercuts rather than passing a cylinder through an overhang.
                 prism = face.extrude(App.Vector(0,0,upper-z))
-                if not job.get("facing") and prism.common(model).Volume > max(1e-6, tolerance**3):
+                if job.get("operation") != "profile" and not job.get("facing") and prism.common(model).Volume > max(1e-6, tolerance**3):
                     raise ValueError("This region contains an overhang/undercut; vertical Offset cannot reach it")
                 # makePocket preserves CAM's FromCenter ordering for every region.
                 for wire in paths.Wires:

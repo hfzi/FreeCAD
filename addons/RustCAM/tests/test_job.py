@@ -53,6 +53,12 @@ class JobExportTests(unittest.TestCase):
         self.snapshot.stop()
         self.temp.cleanup()
 
+    def test_oriented_surface_previews_cannot_be_postprocessed(self):
+        self.first.FreeCAMSimulationOnly=True
+        with self.assertRaisesRegex(ValueError,"simülasyon"):
+            rc.export_job(self.job,self.target)
+        self.assertFalse(self.target.exists())
+
     def test_order_tool_changes_coolant_and_one_program_end(self):
         self.assertEqual(rc.export_job(self.job, self.target), 2)
         text = self.target.read_text()

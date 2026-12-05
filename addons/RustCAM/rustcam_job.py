@@ -10,33 +10,23 @@ import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
 
 import rustcam_gui as engine_ui
+from freecam_i18n import tr
 from Path.Main.Gui.Job import ViewProvider as NativeJobView
 
 ACTIVE_PANEL = None
 JOB_COMMANDS = ["RustCAM_NewJob", "RustCAM_EditJob"]
 TOOL_COMMANDS = ["RustCAM_NewToolbit", "RustCAM_AddTool", "RustCAM_ToolLibrary", "RustCAM_LibraryManager"]
-OP_COMMANDS = ["RustCAM_Face", "RustCAM_Pocket3D", "RustCAM_EditOperation", "RustCAM_MoveUp", "RustCAM_MoveDown", "RustCAM_Toggle"]
-COMMANDS = JOB_COMMANDS + ["Separator"] + TOOL_COMMANDS + ["Separator"] + OP_COMMANDS + ["Separator", "RustCAM_Post"]
+OP_COMMANDS = ["RustCAM_Profile", "RustCAM_PocketShape", "RustCAM_Face", "FreeCAM_3DGroup", "FreeCAM_5AxisGroup"]
+SIM_COMMANDS = ["FreeCAM_MachineSetup", "FreeCAM_OrientationKeys", "FreeCAM_StockAnalysis", "FreeCAM_RestMachining", "FreeCAM_Simulate", "FreeCAM_MachineSimulate", "FreeCAM_Example3Axis", "FreeCAM_Example5Axis", "FreeCAM_CollisionExample"]
+COMMANDS = SIM_COMMANDS + ["Separator"] + JOB_COMMANDS + ["Separator"] + TOOL_COMMANDS + ["Separator"] + OP_COMMANDS + ["Separator", "RustCAM_Post"]
 
 
 class RustJobView(NativeJobView):
     """The real CAM Job editor, with the supported RustCAM output profiles."""
     def openTaskPanel(self, activate=None):
         super().openTaskPanel(activate)
-        panel = self.taskPanel
-        original = panel.form.postProcessor
-        profile = QtWidgets.QComboBox(original.parentWidget())
-        profile.addItems(["LinuxCNC", "GRBL"])
-        profile.setCurrentText(str(self.obj.RustPostProcessor))
-        profile.currentTextChanged.connect(lambda value: setattr(self.obj, "RustPostProcessor", value))
-        parent_layout = original.parentWidget().layout()
-        if parent_layout is None or parent_layout.replaceWidget(original, profile) is None:
-            raise RuntimeError("CAM Output panel could not host the RustCAM postprocessor selector")
-        original.hide()
-        profile.show()
-        panel.rustcam_post_combo = profile
-        panel.form.postProcessorArguments.setEnabled(False)
-        panel.form.jobMachine.setEnabled(False)
+        # Keep the complete upstream Job output and machine controls.
+
 
 
 def startup():
@@ -45,19 +35,24 @@ def startup():
     from Path.Tool.camassets import cam_assets, ensure_assets_initialized
     GuiInit.Startup()
     Gui.addLanguagePath(":/translations")
+    from freecam_i18n import install
+    install()
     Gui.addIconPath(":/icons")
     ensure_assets_initialized(cam_assets)
 
 
+def is_job(obj):
+    return obj is not None and (getattr(obj,'RustCAMJob',False)or all(hasattr(obj,key)for key in('Operations','Model','Tools','Stock')))
+
 def jobs():
-    return [obj for obj in App.ActiveDocument.Objects if getattr(obj, "RustCAMJob", False)] if App.ActiveDocument else []
+    return [obj for obj in App.ActiveDocument.Objects if is_job(obj)]if App.ActiveDocument else []
 
 
 def selected_job():
     from PathScripts.PathUtils import findParentJob
     for obj in Gui.Selection.getSelection():
-        parent = obj if getattr(obj, "RustCAMJob", False) else findParentJob(obj)
-        if parent is not None and getattr(parent, "RustCAMJob", False):
+        parent = obj if is_job(obj) else findParentJob(obj)
+        if is_job(parent):
             return parent
     candidates = jobs()
     return candidates[0] if len(candidates) == 1 else None
@@ -65,12 +60,12 @@ def selected_job():
 
 def selected_operation():
     return next((obj for obj in Gui.Selection.getSelection()
-                 if getattr(obj, "RustCAMOperation", "") and hasattr(obj, "ToolController")), None)
+                 if (getattr(obj, "RustCAMOperation", "") or getattr(obj,"FreeCAMNative",False)) and hasattr(obj, "ToolController")), None)
 
 
 def ensure_idle():
     if Gui.Control.activeDialog():
-        raise ValueError("Önce Tasks panelindeki düzenlemeyi OK veya Cancel ile kapatın.")
+        raise ValueError(tr("Close the current task panel with OK or Cancel first."))
 
 
 def add_default_tool(job, diameter=6.0, edit=False, bit=None):
@@ -95,17 +90,13 @@ def create_job(models, template=None, edit=False):
     from Path.Main.Gui.Job import Create
     job = Create(models, template, openTaskPanel=False)
     if job is None:
-        raise RuntimeError("CAM Job oluşturulamadı.")
+        raise RuntimeError(tr("The CAM Job could not be created."))
     job.addProperty("App::PropertyBool", "RustCAMJob", "RustCAM")
     job.addProperty("App::PropertyEnumeration", "RustPostProcessor", "Output")
     job.RustPostProcessor = ["LinuxCNC", "GRBL"]
-    job.PostProcessorArgs = ""
-    job.Machine = ""
     job.RustCAMJob = True
     job.setEditorMode("RustCAMJob", 1)
     job.ViewObject.Proxy.__class__ = RustJobView
-    if "linuxcnc" in job.getEnumerationsOfProperty("PostProcessor"):
-        job.PostProcessor = "linuxcnc"
     if not job.Tools.Group:
         add_default_tool(job)
     # Native Job templates can contain an unconfigured default controller.
@@ -247,8 +238,10 @@ def selected_region(obj, names=None):
 
 
 def create_operation(job, kind, base_faces=None):
-    if kind not in ("facing", "pocket"):
+    if kind not in ("facing", "pocket", "pocketshape", "profile"):
         raise ValueError("Unsupported RustCAM operation")
+    if kind in ("profile", "pocketshape") and not base_faces:
+        raise ValueError("Bu işlem için yatay düzlemsel yüzey seçin.")
     models = job.Model.Group
     if len(models) != 1:
         raise ValueError("Bu sürümde her RustCAM Job tek bir nihai model içermeli.")
@@ -280,7 +273,7 @@ def create_operation(job, kind, base_faces=None):
                              ("CoolantMode", ["None", "Flood", "Mist"])):
             obj.addProperty("App::PropertyEnumeration", name, "Operation")
             setattr(obj, name, values)
-        obj.ClearingPattern = "Offset" if kind == "pocket" else "ZigZag"
+        obj.ClearingPattern = "ZigZag" if kind == "facing" else "Offset"
         obj.Angle = 45
         obj.RustCAMOperation = kind
         obj.Source = models[0]
@@ -301,7 +294,11 @@ def create_operation(job, kind, base_faces=None):
         obj.SampleInterval = 0.5
         obj.GeometryTolerance = 0.05
         obj.CalculationState = "Not calculated"
-        obj.Label = "Face" if kind == "facing" else "3D Pocket"
+        obj.Label = {"facing":"Mill Facing", "pocket":"3D Pocket", "pocketshape":"Pocket Shape", "profile":"Profile"}[kind]
+        if kind == "profile":
+            margin = float(obj.ToolController.Tool.Diameter)
+            obj.XMin = stock.XMin-margin; obj.XMax=stock.XMax+margin
+            obj.YMin = stock.YMin-margin; obj.YMax=stock.YMax+margin
         for name in ("RustCAMOperation", "Parameters", "InputFingerprint", "PathDigest", "CalculationState"):
             obj.setEditorMode(name, 1)
         job.Proxy.addOperation(obj)
@@ -393,9 +390,9 @@ class OperationTaskPanel:
         self.backend.preserve_label = True
         self.backend.source = obj.Source
         self.backend.compute_destination = str(Path(self.cache.name) / "motions.txt")
-        self.backend.mode.setCurrentIndex(1 if obj.RustCAMOperation == "pocket" else 0)
+        self.backend.mode.setCurrentIndex(0 if obj.RustCAMOperation == "facing" else 1)
         self.form = QtWidgets.QWidget()
-        self.form.setWindowTitle("Face" if obj.RustCAMOperation == "facing" else "3D Pocket")
+        self.form.setWindowTitle(obj.Label)
         layout = QtWidgets.QVBoxLayout(self.form)
         label = QtWidgets.QLabel(f"{self.job.Label} / {obj.Label}")
         layout.addWidget(label)
@@ -670,7 +667,11 @@ class OperationTaskPanel:
             bounds_source = type("RegionBounds", (), {"Shape": region})()
         if bounds_source is not None:
             for name in ("XMin", "XMax", "YMin", "YMax"):
-                setattr(self.obj, name, getattr(bounds_source.Shape.BoundBox, name))
+                setattr(self.obj, name, getattr(bounds_source.Shape.optimalBoundingBox(False, False), name))
+        if self.obj.RustCAMOperation == "profile":
+            margin=float(self.obj.ToolController.Tool.Diameter)/2+float(self.obj.ExtraOffset)+float(self.obj.GeometryTolerance)+0.001
+            self.obj.XMin=float(self.obj.XMin)-margin;self.obj.XMax=float(self.obj.XMax)+margin
+            self.obj.YMin=float(self.obj.YMin)-margin;self.obj.YMax=float(self.obj.YMax)+margin
         for name, (key, _, _) in FIELDS.items():
             widget = self.backend.sampling if key == "sampling" else self.backend.tolerance if key == "tolerance" else self.backend.fields[key]
             if name in ("SampleInterval", "GeometryTolerance"):
@@ -692,7 +693,7 @@ class OperationTaskPanel:
             for key in ("diameter", "feed", "plunge"):
                 self.backend.fields[key].setValue(values[key])
             self.backend.fields["stepover"].setValue(values["diameter"] * float(self.obj.StepOver) / 100.0)
-            self.backend.engine_options = {"pattern": str(self.obj.ClearingPattern), "angle": float(self.obj.Angle),
+            self.backend.engine_options = {"operation": str(self.obj.RustCAMOperation), "pattern": str(self.obj.ClearingPattern), "angle": float(self.obj.Angle),
                                           "start_at": str(self.obj.StartAt),
                                           "cut_mode": str(self.obj.CutMode), "safe_height": float(self.obj.SafeHeight),
                                           "finish_step": float(self.obj.FinishDepth)}
@@ -783,14 +784,13 @@ class OperationTaskPanel:
 
 
 def open_operation(obj):
-    global ACTIVE_PANEL
-    ensure_idle()
-    ACTIVE_PANEL = OperationTaskPanel(obj)
-    Gui.Control.showDialog(ACTIVE_PANEL)
-    return ACTIVE_PANEL
+    from freecam_native import edit
+    return edit(obj)
 
 
 def export_job(job, destination):
+    if any(getattr(op,"FreeCAMSimulationOnly",False) and getattr(op,"Active",True) for op in job.Operations.Group):
+        raise ValueError("Yönelimli yüzey önizlemesi simülasyon içindir; doğrulanmış 5 eksen CNC postu henüz yok.")
     from gcode_export import export
     import os
     operations = [op for op in job.Operations.Group if getattr(op, "Active", True)]
@@ -875,6 +875,8 @@ class Command:
                 "Pixmap": self.icon if self.icon.startswith("CAM_") else str(engine_ui.ROOT / "Resources/icons/rustcam.svg")}
 
     def IsActive(self):
+        if self.activation == "always":
+            return not Gui.Control.activeDialog()
         if App.ActiveDocument is None or Gui.Control.activeDialog():
             return False
         if self.activation == "document":
@@ -959,28 +961,85 @@ def toggle_operation():
 
 def post_dialog():
     job = selected_job()
+    if any(getattr(op,'FreeCAMNative',False)and getattr(op,'Active',True)and not str(getattr(op,'FreeCAMStatus','')).startswith(('Ready','Partial'))for op in job.Operations.Group):
+        raise ValueError(tr('Apply every active FreeCAM operation successfully before postprocessing.'))
+    if any(getattr(op,'FreeCAMNative',False)and getattr(op,'Active',True)and str(getattr(op,'FreeCAMBackend','')).startswith(('Native','Rust regeneration'))for op in job.Operations.Group):
+        raise ValueError(tr('Regenerate the operation with the independent Rust engine before postprocessing.'))
+    if not getattr(job,'RustCAMJob',False)or any(getattr(op,'FreeCAMNative',False)or not getattr(op,'RustCAMOperation','')for op in job.Operations.Group):
+        if any(getattr(op,'FreeCAMMotionMode',0)or getattr(op,'FreeCAMSimulationOnly',False)for op in job.Operations.Group if getattr(op,'Active',True)):
+            raise ValueError(tr('Oriented Rust previews cannot be postprocessed.'))
+        from Path.Post.Command import CommandPathPost
+        Gui.Selection.clearSelection();Gui.Selection.addSelection(job)
+        return CommandPathPost().Activated()
     destination, _ = QtWidgets.QFileDialog.getSaveFileName(Gui.getMainWindow(), "Post Process", "freecam-job.nc", "G-code (*.nc *.gcode *.tap)")
     if destination:
         count = export_job(job, destination)
         App.Console.PrintMessage(f"FreeCAM: {count} operation(s) exported to {destination}\n")
 
 
+def simulate_job(simulation_kind="tool"):
+    from freecam_simulation import open_simulation
+    return open_simulation(selected_job(),simulation_kind)
+
+
+def surface_finish(mode=0, pocket=False):
+    from freecam_native import create
+    return create('pocket'if pocket else'surface',mode,pocket)
+
+def native_operation(kind):
+    from freecam_native import create
+    return create(kind)
+
+
+def machine_example(axes, collision=False):
+    from freecam_multiaxis import create_example
+    from freecam_simulation import open_simulation
+    job,op=create_example(axes,collision)
+    return open_simulation(job,"machine")
+
+
 def register():
     startup()
     commands = {
+        "RustCAM_Profile": Command("Profile", lambda: native_operation("profile"), "CAM_Profile", context="CAM_Profile"),
+        "RustCAM_PocketShape": Command("Pocket Shape", lambda: native_operation("pocketshape"), "CAM_Pocket", context="CAM_Pocket_Shape"),
+        "FreeCAM_Surface3D": Command("3D Surface", lambda: surface_finish(0), "CAM_Surface", context="CAM_Surface"),
+        "FreeCAM_Pocket5Axis": Command("5 Axis Pocket", lambda: surface_finish(2, True), "CAM_3DPocket"),
+        "FreeCAM_Surface5Axis": Command("5 Axis Surface", lambda: surface_finish(2), "CAM_Surface"),
+        "FreeCAM_SurfaceIndexed": Command("3+2 Surface", lambda: surface_finish(1), "CAM_Surface"),
+        "FreeCAM_SurfaceFinish": Command("Surface", surface_finish, "CAM_Surface"),
+        "FreeCAM_Example3Axis": Command("VF-2 / 3 Axis example", lambda: machine_example(3), "CAM_Job", "always"),
+        "FreeCAM_Example5Axis": Command("UMC-750 / 5 Axis example", lambda: machine_example(5), "CAM_Job", "always"),
+        "FreeCAM_CollisionExample": Command("Collision example", lambda: machine_example(5,True), "CAM_Simulator", "always"),
+        "FreeCAM_MachineSetup": Command("Machine Setup",lambda:__import__('freecam_machine_gui').open_setup(),"CAM_Machine","operation","FreeCAM"),
+        "FreeCAM_OrientationKeys": Command("Local Orientation Keys", lambda:__import__('freecam_keys_gui').open_editor(), "CAM_Surface", "operation", "FreeCAM"),
+        "FreeCAM_StockAnalysis": Command("Machined Stock / Next Tool Map", lambda:__import__('freecam_stock_gui').open_analysis(selected_job()), "CAM_Simulator"),
+        "FreeCAM_RestMachining": Command("Rest Machining", lambda:__import__('freecam_stock_gui').enable_rest(), "CAM_Pocket", "operation"),
+        "FreeCAM_Simulate": Command("Tool Simulation", simulate_job, "CAM_Simulator",context="FreeCAM"),
+        "FreeCAM_MachineSimulate": Command("Machine Simulation", lambda:simulate_job("machine"), "CAM_Machine",context="FreeCAM"),
         "RustCAM_NewJob": Command("New Job", new_job_dialog, "CAM_Job", "document"),
         "RustCAM_EditJob": Command("Job Edit", edit_job, "CAM_Job"),
         "RustCAM_AddTool": Command("Tool Controller", add_tool, "CAM_ToolController", context="CAM_ToolController"),
         "RustCAM_NewToolbit": Command("New Toolbit", new_toolbit, "CAM_ToolBit", "document", "CAM_ToolBitCreate"),
         "RustCAM_ToolLibrary": Command("Add Toolbit…", tool_library, "CAM_ToolTable", context="CAM_ToolBitDock"),
         "RustCAM_LibraryManager": Command("Toolbit Library Manager", library_manager, "CAM_ToolTable", "document", "CAM_ToolBitLibraryOpen"),
-        "RustCAM_Face": Command("Face", lambda: new_operation("facing"), "CAM_Face", context="CAM_MillFace"),
-        "RustCAM_Pocket3D": Command("3D Pocket", lambda: new_operation("pocket"), "CAM_3DPocket", context="CAM_Pocket3D"),
+        "RustCAM_Face": Command("Face", lambda: native_operation("facing"), "CAM_Face", context="CAM_MillFace"),
+        "RustCAM_Pocket3D": Command("3D Pocket", lambda: native_operation("pocket"), "CAM_3DPocket", context="CAM_Pocket3D"),
         "RustCAM_EditOperation": Command("Edit Operation", lambda: open_operation(selected_operation()), "CAM_Job", "operation"),
         "RustCAM_MoveUp": Command("Move Operation Up", lambda: move_operation(-1), "CAM_Job", "operation"),
         "RustCAM_MoveDown": Command("Move Operation Down", lambda: move_operation(1), "CAM_Job", "operation"),
         "RustCAM_Toggle": Command("Enable / Disable Operation", toggle_operation, "CAM_Job", "operation"),
         "RustCAM_Post": Command("Post Process", post_dialog, "CAM_Post"),
     }
+    class OperationGroup:
+        def __init__(self, title, commands):self.title,self.commands=title,commands
+        def GetResources(self):return {"MenuText": tr(self.title), "ToolTip": tr(self.title), "Pixmap":"CAM_Surface"}
+        def GetCommands(self):return self.commands
+        def IsActive(self):return selected_job() is not None and not Gui.Control.activeDialog()
+        def Activated(self,index):Gui.runCommand(self.commands[index])
+        def GetDefaultCommand(self):return 0
+        def GetGroupCommand(self):return True
+    Gui.addCommand("FreeCAM_3DGroup", OperationGroup("3 Axis", ("RustCAM_Pocket3D","FreeCAM_Surface3D")))
+    Gui.addCommand("FreeCAM_5AxisGroup", OperationGroup("5 Axis", ("FreeCAM_Pocket5Axis","FreeCAM_Surface5Axis","FreeCAM_SurfaceIndexed")))
     for name, command in commands.items():
         Gui.addCommand(name, command)

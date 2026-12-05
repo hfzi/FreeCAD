@@ -74,6 +74,10 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("Invalid", self.dialog.status.text())
         self.assertFalse(list(self.target.parent.glob(".rustcam-*")))
 
+    def test_native_sampling_route_is_disabled(self):
+        self.dialog.mode.setCurrentIndex(1)
+        with self.assertRaisesRegex(RuntimeError,'native CAM sampling is disabled'):self.dialog.start()
+
     def test_cancel_keeps_existing_file(self):
         self.target.write_text("existing")
         self.dialog.fields["stepover"].setValue(0.0001)
@@ -106,6 +110,7 @@ class WorkbenchLoadTests(unittest.TestCase):
             "RustCAM_NewJob", "RustCAM_EditJob", "RustCAM_AddTool", "RustCAM_ToolLibrary", "Separator",
             "RustCAM_Face", "RustCAM_Pocket3D", "RustCAM_EditOperation", "RustCAM_MoveUp", "RustCAM_MoveDown",
             "RustCAM_Toggle", "Separator", "RustCAM_Post"])
+        job_module.SIM_COMMANDS = ["FreeCAM_Simulate"]
         job_module.JOB_COMMANDS = ["RustCAM_NewJob", "RustCAM_EditJob"]
         job_module.TOOL_COMMANDS = ["RustCAM_AddTool", "RustCAM_ToolLibrary"]
         job_module.OP_COMMANDS = ["RustCAM_Face", "RustCAM_Pocket3D"]
@@ -122,7 +127,7 @@ class WorkbenchLoadTests(unittest.TestCase):
                 self.assertIn("RustCAM_NewJob", workbench.commands)
                 self.assertIn("RustCAM_Pocket3D", workbench.commands)
                 self.assertIn("RustCAM_Post", workbench.commands)
-                self.assertFalse(any("simulat" in command.lower() for command in workbench.commands))
+                self.assertIn("FreeCAM_Simulate", workbench.commands)
 
 
 if __name__ == "__main__":

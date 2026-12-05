@@ -6,3 +6,13 @@ dist/
 *.FCStd.*
 *.FCBak
 
+
+# Generated previews, local GUI QA and worker scratch data
+work/
+examples/motion-plans/
+tests/*-result.json
+tests/*-progress.json
+tests/*-launch*.log
+tests/*-error*.log
+tests/*.png
+tests/*.FCStd

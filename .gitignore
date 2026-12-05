@@ -53,6 +53,11 @@ ui_*.h
 /conda/environment.yml
 /doc/
 /lib/
+/addons
+/addons/
+/.rea-src
+/.rea-src/
+
 /src/Tools/offlinedoc/*.txt
 /src/Tools/offlinedoc/localwiki/
 /src/Mod/CAM/research/

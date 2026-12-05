@@ -1069,9 +1069,9 @@ class ObjectOp:
         matrix = getattr(self, "_geom_transform_matrix", None)
 
         if matrix is not None:
-            stockBB = self.stock.Shape.copy().transformShape(matrix, False, False).BoundBox
+            stockBB = self.stock.Shape.copy().transformShape(matrix, False, False).optimalBoundingBox(False, False)
         else:
-            stockBB = self.stock.Shape.BoundBox
+            stockBB = self.stock.Shape.optimalBoundingBox(False, False)
         zmin = stockBB.ZMin
         zmax = stockBB.ZMax
 
@@ -1082,18 +1082,18 @@ class ObjectOp:
             for base, sublist in obj.Base:
                 if matrix is not None:
                     transformed = base.Shape.copy().transformShape(matrix, False, False)
-                    bb = transformed.BoundBox
+                    bb = transformed.optimalBoundingBox(False, False)
                 else:
                     transformed = None
-                    bb = base.Shape.BoundBox
+                    bb = base.Shape.optimalBoundingBox(False, False)
                 zmax = max(zmax, bb.ZMax)
                 for sub in sublist:
                     try:
                         if sub:
                             if transformed is not None:
-                                fbb = transformed.getElement(sub).BoundBox
+                                fbb = transformed.getElement(sub).optimalBoundingBox(False, False)
                             else:
-                                fbb = base.Shape.getElement(sub).BoundBox
+                                fbb = base.Shape.getElement(sub).optimalBoundingBox(False, False)
                         else:
                             fbb = bb
                         zmin = max(zmin, faceZmin(bb, fbb))
@@ -1105,31 +1105,30 @@ class ObjectOp:
             # clearing with stock boundaries
             job = PathUtils.findParentJob(obj)
             zmax = stockBB.ZMax
-            if matrix is not None:
-                # The top of the model along the tool axis, from the shapes
-                # themselves: in a tilted frame the corners of the world
-                # bounding box include corners the model does not have (a
-                # facet cut off a block leaves its old corner above the facet).
-                shapes = [getattr(m, "Shape", None) for m in job.Model.Group]
-                if shapes and all(sh is not None and not sh.isNull() for sh in shapes):
-                    zmin = max(sh.transformed(matrix).BoundBox.ZMax for sh in shapes)
-                else:
-                    # A mesh has no Shape: fall back to the bounding box.
-                    modelBB = job.Proxy.modelBoundBox(job)
-                    corners = [
-                        FreeCAD.Vector(modelBB.XMin, modelBB.YMin, modelBB.ZMin),
-                        FreeCAD.Vector(modelBB.XMax, modelBB.YMin, modelBB.ZMin),
-                        FreeCAD.Vector(modelBB.XMin, modelBB.YMax, modelBB.ZMin),
-                        FreeCAD.Vector(modelBB.XMax, modelBB.YMax, modelBB.ZMin),
-                        FreeCAD.Vector(modelBB.XMin, modelBB.YMin, modelBB.ZMax),
-                        FreeCAD.Vector(modelBB.XMax, modelBB.YMin, modelBB.ZMax),
-                        FreeCAD.Vector(modelBB.XMin, modelBB.YMax, modelBB.ZMax),
-                        FreeCAD.Vector(modelBB.XMax, modelBB.YMax, modelBB.ZMax),
-                    ]
-                    # The full frame, not just its rotation: with an origin the
-                    # top of the model is measured from the plane, not from zero.
-                    transformed_corners = [matrix.multVec(c) for c in corners]
-                    zmin = max(c.z for c in transformed_corners)
+            # A loose spline bounding box can include control points far
+            # outside the trimmed model and inflate the calculated start depth.
+            shapes = [getattr(model, "Shape", None) for model in job.Model.Group]
+            if shapes and all(shape is not None and not shape.isNull() for shape in shapes):
+                if matrix is not None:
+                    shapes = [shape.transformed(matrix) for shape in shapes]
+                zmin = max(shape.optimalBoundingBox(False, False).ZMax for shape in shapes)
+            elif matrix is not None:
+                # Fall back to the transformed model box for meshes.
+                modelBB = job.Proxy.modelBoundBox(job)
+                corners = [
+                    FreeCAD.Vector(modelBB.XMin, modelBB.YMin, modelBB.ZMin),
+                    FreeCAD.Vector(modelBB.XMax, modelBB.YMin, modelBB.ZMin),
+                    FreeCAD.Vector(modelBB.XMin, modelBB.YMax, modelBB.ZMin),
+                    FreeCAD.Vector(modelBB.XMax, modelBB.YMax, modelBB.ZMin),
+                    FreeCAD.Vector(modelBB.XMin, modelBB.YMin, modelBB.ZMax),
+                    FreeCAD.Vector(modelBB.XMax, modelBB.YMin, modelBB.ZMax),
+                    FreeCAD.Vector(modelBB.XMin, modelBB.YMax, modelBB.ZMax),
+                    FreeCAD.Vector(modelBB.XMax, modelBB.YMax, modelBB.ZMax),
+                ]
+                # The full frame, not just its rotation: with an origin the
+                # top of the model is measured from the plane, not from zero.
+                transformed_corners = [matrix.multVec(c) for c in corners]
+                zmin = max(c.z for c in transformed_corners)
             else:
                 zmin = job.Proxy.modelBoundBox(job).ZMax
 

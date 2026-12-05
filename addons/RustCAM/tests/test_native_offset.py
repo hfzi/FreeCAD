@@ -11,7 +11,7 @@ import unittest
 import FreeCAD as App
 import Part
 
-ROOT = FilePath("D:/.code/FreeCAD/addons/RustCAM")
+ROOT = FilePath(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from cad_offset_worker import run
 from gcode_export import export
